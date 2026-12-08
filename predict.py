@@ -57,6 +57,50 @@ def load_model():
     return model, threshold
 
 
+def predict_features(feature_values):
+    """
+    Accept feature values and return the predicted class,
+    probability, and selected threshold.
+    """
+
+    if not isinstance(feature_values, dict):
+        raise TypeError(
+            "Input must be a dictionary of feature names and values."
+        )
+
+    extra_features = set(feature_values) - set(FEATURE_COLUMNS)
+
+    if extra_features:
+        raise ValueError(
+            f"Unexpected features: {sorted(extra_features)}"
+        )
+
+    input_data = pd.DataFrame(
+        [feature_values],
+        columns=FEATURE_COLUMNS
+    )
+
+    for feature in FEATURE_COLUMNS:
+        input_data[feature] = pd.to_numeric(
+            input_data[feature],
+            errors="raise"
+        )
+
+    model, threshold = load_model()
+
+    probability = float(
+        model.predict_proba(input_data)[0, 1]
+    )
+
+    predicted_class = int(probability >= threshold)
+
+    return {
+        "predicted_class": predicted_class,
+        "probability_class_1": probability,
+        "threshold": threshold
+    }
+
+
 def get_user_input():
     """Collect feature values from the user."""
 
@@ -73,28 +117,27 @@ def get_user_input():
         else:
             values[feature] = float(user_value)
 
-    return pd.DataFrame([values], columns=FEATURE_COLUMNS)
+    return values
 
 
 def predict():
-    """Predict the class and probability for user input."""
-
-    model, threshold = load_model()
+    """Interactive command-line prediction."""
 
     input_data = get_user_input()
 
-    probability = model.predict_proba(input_data)[0, 1]
-
-    predicted_class = int(probability >= threshold)
+    result = predict_features(input_data)
 
     print("\nPrediction Results")
     print("------------------")
 
-    print(f"Predicted class: {predicted_class}")
-    print(f"Probability of class 1: {probability:.4%}")
-    print(f"Selected threshold: {threshold:.2f}")
+    print(f"Predicted class: {result['predicted_class']}")
+    print(
+        f"Probability of class 1: "
+        f"{result['probability_class_1']:.4%}"
+    )
+    print(f"Selected threshold: {result['threshold']:.2f}")
 
-    if predicted_class == 1:
+    if result["predicted_class"] == 1:
         print("Result: Class 1")
     else:
         print("Result: Class 0")
@@ -102,3 +145,4 @@ def predict():
 
 if __name__ == "__main__":
     predict()
+
