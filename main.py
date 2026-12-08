@@ -45,6 +45,27 @@ def load_config():
         config = json.load(file)
 
     return config
+def validate_model_configurations(config):
+    """Ensure that all model configuration names are unique."""
+
+    names = []
+
+    for model_type in ("logistic_regression", "random_forest"):
+        model_settings = config["models"].get(model_type, {})
+
+        for model_config in model_settings.get("configurations", []):
+            names.append(model_config["name"])
+
+    duplicates = sorted({
+        name for name in names
+        if names.count(name) > 1
+    })
+
+    if duplicates:
+        raise ValueError(
+            f"Model configuration names must be unique. "
+            f"Duplicates found: {duplicates}"
+        )
 
 for folder in (ARTIFACTS, MODELS, RESULTS, FIGURES):
 
@@ -207,11 +228,11 @@ def get_outlier_diagnostics(train_raw, val_raw, preprocessing_config):
 
 
 def inspect_data(train_raw, val_raw, train, val, results_dir, figures_dir, preprocessing_config):
-    
-    
+
+
     feature_diagnostics = {}
 
-    
+
     if preprocessing_config["outlier_clipping"]:
         outlier_diagnostics = get_outlier_diagnostics(
             train_raw,
@@ -362,7 +383,7 @@ def fit_evaluate(
         threshold_config
     )
     metrics = {
-        
+
         "model": name,
         "selected_threshold": best_threshold,
         "accuracy": accuracy_score(y_val, predictions),
@@ -382,8 +403,11 @@ def fit_evaluate(
 def main():
     config = load_config()
 
+    # Validate model configuration names before starting the run.
+    validate_model_configurations(config)
+
     # Create a unique ID for this execution
-    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
 
     # Create separate output directories for this run
     run_results = RESULTS / f"run_{run_id}"
@@ -407,14 +431,37 @@ def main():
     # Keep auditable copies of the cleaned input datasets.
     train.to_csv(run_artifacts / "train_clean.csv", index=False)
     val.to_csv(run_artifacts / "val_clean.csv", index=False)
-    (run_artifacts / "preprocessing_metadata.json").write_text(json.dumps({
+
+    preprocessing_config = config["preprocessing"]
+
+    preprocessing_metadata = {
         "feature_columns": FEATURE_COLUMNS,
         "target_column": TARGET_COLUMN,
-        "numeric_imputation": "median",
-        "outlier_treatment": "IQR clipping (bounds learned from training data)",
-        "scaling": "standardization",
-        "fit_scope": "training data only; validation data is transform-only",
-    }, indent=2))
+        "numeric_imputation": {
+            "strategy": preprocessing_config["imputation_strategy"],
+            "fill_value": (
+                preprocessing_config.get("imputation_fill_value", 0)
+                if preprocessing_config["imputation_strategy"] == "constant"
+                else None
+            )
+        },
+        "outlier_treatment": (
+            "IQR clipping (bounds learned from training data)"
+            if preprocessing_config["outlier_clipping"]
+            else "disabled"
+        ),
+        "scaling": (
+            "StandardScaler"
+            if preprocessing_config["scaling"]
+            else "disabled"
+        ),
+        "fit_scope": "training data only; validation data is transform-only"
+    }
+
+    (run_artifacts / "preprocessing_metadata.json").write_text(
+        json.dumps(preprocessing_metadata, indent=2)
+    )
+
     if train.empty or val.empty or train[TARGET_COLUMN].nunique() != 2 or val[TARGET_COLUMN].nunique() != 2:
         raise ValueError("Training and validation data must contain usable rows and both target classes.")
     inspect_data(
@@ -428,13 +475,12 @@ def main():
 )
     X_train, y_train = train[FEATURE_COLUMNS], train[TARGET_COLUMN]
     X_val, y_val = val[FEATURE_COLUMNS], val[TARGET_COLUMN]
-    config = load_config()
 
     random_state = config["project"]["random_state"]
     model_configs = config["models"]
-   
 
-    
+
+
     candidates = []
 
     # Logistic Regression configurations
@@ -592,15 +638,46 @@ def main():
         {"feature_1": 0.4, "feature_2": np.nan, "feature_3": 0.5, "feature_4": 6},
     ], columns=FEATURE_COLUMNS)
     synthetic.insert(0, "example_id", ["example_1", "example_2", "example_3"])
-    synthetic["predicted_class"] = reloaded.predict(synthetic[FEATURE_COLUMNS])
-    synthetic["probability_class_1"] = reloaded.predict_proba(synthetic[FEATURE_COLUMNS])[:, 1]
+    synthetic_probabilities = reloaded.predict_proba(
+        synthetic[FEATURE_COLUMNS]
+    )[:, 1]
+
+    synthetic["predicted_class"] = (
+        synthetic_probabilities >= best_threshold
+    ).astype(int)
+
+    synthetic["probability_class_1"] = synthetic_probabilities
+
+    synthetic["confidence"] = np.where(
+        synthetic["predicted_class"] == 1,
+        synthetic_probabilities,
+        1.0 - synthetic_probabilities,
+    )
     synthetic.to_csv(run_results / "three_example_predictions.csv", index=False)
 
+
     print("Validation comparison:\n", comparison.to_string(index=False))
-    runner = comparison.loc[1]
-    print(f"Selected model: {best_name} (F1 {comparison.loc[0, 'f1']:.3f} vs {runner['f1']:.3f} for {runner['model']}; "
-          f"ROC-AUC {comparison.loc[0, 'roc_auc']:.3f} vs {runner['roc_auc']:.3f}). Rule: highest F1, then ROC-AUC, then accuracy.")
+
+    if len(comparison) > 1:
+        runner = comparison.loc[1]
+
+        print(
+            f"Selected model: {best_name} "
+            f"(F1 {comparison.loc[0, 'f1']:.3f} vs "
+            f"{runner['f1']:.3f} for {runner['model']}; "
+            f"ROC-AUC {comparison.loc[0, 'roc_auc']:.3f} vs "
+            f"{runner['roc_auc']:.3f}). "
+            "Rule: highest F1, then ROC-AUC, then accuracy."
+        )
+    else:
+        print(
+            f"Selected model: {best_name} "
+            f"(F1 {comparison.loc[0, 'f1']:.3f}, "
+            f"ROC-AUC {comparison.loc[0, 'roc_auc']:.3f})."
+        )
+
     print("Reload verification: passed")
+
     print("Synthetic example predictions:\n", synthetic.to_string(index=False))
 
     # Load external data without target labels

@@ -57,15 +57,22 @@ def load_model():
     return model, threshold
 
 
+
 def predict_features(feature_values):
     """
     Accept feature values and return the predicted class,
-    probability, and selected threshold.
+    probability, confidence, and selected threshold.
     """
 
     if not isinstance(feature_values, dict):
         raise TypeError(
             "Input must be a dictionary of feature names and values."
+        )
+
+    # Reject an empty dictionary.
+    if not feature_values:
+        raise ValueError(
+            "At least one feature value must be provided."
         )
 
     extra_features = set(feature_values) - set(FEATURE_COLUMNS)
@@ -94,9 +101,17 @@ def predict_features(feature_values):
 
     predicted_class = int(probability >= threshold)
 
+    # Confidence is the probability of the predicted class.
+    confidence = (
+        probability
+        if predicted_class == 1
+        else 1.0 - probability
+    )
+
     return {
         "predicted_class": predicted_class,
         "probability_class_1": probability,
+        "confidence": confidence,
         "threshold": threshold
     }
 

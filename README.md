@@ -111,7 +111,25 @@ The pipeline performs the following steps:
     Accepts external input data and generates predicted classes and class probabilities using the selected trained pipeline.
 
 11. **Prediction Interface**  
-    Provides a simple Python command-line interface for making predictions with the saved model.
+    Provides two ways to make predictions using the saved model:
+    - A command-line interface through `predict.py`.
+    - A reusable Python function, `predict_features()`, that accepts a dictionary of feature values and returns the predicted class, class probability, confidence, and selected threshold.
+
+    Example:
+
+    ```python
+    from predict import predict_features
+
+    sample = {
+        "feature_1": 1.2,
+        "feature_2": 2.5,
+        "feature_3": 0.6,
+        "feature_4": 8
+    }
+
+    result = predict_features(sample)
+    print(result)
+    ```
 
 12. **Experiment History and Reproducibility**  
     Records model configurations, selected thresholds, and evaluation metrics in a run history file.
@@ -185,6 +203,11 @@ In the current experiment, the selected configuration was:
 | Selected threshold | 0.65 |
 
 These values are results from one execution and are not hard-coded. They may change when the dataset or configuration changes.
+### Validation Results and Limitations
+
+The model configurations and classification thresholds are selected using the validation dataset. Therefore, the reported validation metrics are used for model comparison and selection and should not be interpreted as an independent estimate of final test performance.
+
+For an unbiased final performance assessment, the selected model should be evaluated on a separate, previously unseen test dataset that was not used during model or threshold selection.
 
 ## Reproducibility and Data Leakage Prevention
 
