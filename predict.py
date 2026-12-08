@@ -146,6 +146,7 @@ def predict():
     print("------------------")
 
     print(f"Predicted class: {result['predicted_class']}")
+    print(f"Confidence: {result['confidence']:.4%}")
     print(
         f"Probability of class 1: "
         f"{result['probability_class_1']:.4%}"
