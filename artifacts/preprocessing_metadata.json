@@ -1,0 +1,13 @@
+{
+  "feature_columns": [
+    "feature_1",
+    "feature_2",
+    "feature_3",
+    "feature_4"
+  ],
+  "target_column": "label",
+  "numeric_imputation": "median",
+  "outlier_treatment": "IQR clipping (bounds learned from training data)",
+  "scaling": "standardization",
+  "fit_scope": "training data only; validation data is transform-only"
+}

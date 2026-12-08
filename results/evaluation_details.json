@@ -1,0 +1,38 @@
+{
+  "Logistic Regression": {
+    "model": "Logistic Regression",
+    "accuracy": 0.9691358024691358,
+    "precision": 0.9387755102040817,
+    "recall": 0.9583333333333334,
+    "f1": 0.9484536082474226,
+    "roc_auc": 0.9873903508771931,
+    "confusion_matrix": [
+      [
+        111,
+        3
+      ],
+      [
+        2,
+        46
+      ]
+    ]
+  },
+  "Random Forest": {
+    "model": "Random Forest",
+    "accuracy": 0.9320987654320988,
+    "precision": 0.9512195121951219,
+    "recall": 0.8125,
+    "f1": 0.8764044943820225,
+    "roc_auc": 0.977156432748538,
+    "confusion_matrix": [
+      [
+        112,
+        2
+      ],
+      [
+        9,
+        39
+      ]
+    ]
+  }
+}
