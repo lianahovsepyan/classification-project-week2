@@ -1,4 +1,0 @@
-example_id,feature_1,feature_2,feature_3,feature_4,predicted_class,probability_class_1
-example_1,1.2,2.5,0.6,8,1,0.9999091230321835
-example_2,-0.8,6.5,0.3,1,0,1.7161205989029174e-06
-example_3,0.4,,0.5,6,0,0.33585776306805903

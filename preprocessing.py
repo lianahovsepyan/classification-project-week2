@@ -44,30 +44,81 @@ def clean_validation_data(frame):
     return data.reset_index(drop=True)
 
 
+
 class IQRClipper(BaseEstimator, TransformerMixin):
     """Clip numeric values using bounds learned during fit."""
+
     def __init__(self, factor=1.5):
         self.factor = factor
 
     def fit(self, X, y=None):
         values = np.asarray(X, dtype=float)
+
         q1 = np.nanpercentile(values, 25, axis=0)
         q3 = np.nanpercentile(values, 75, axis=0)
+
         spread = q3 - q1
+
         self.lower_ = q1 - self.factor * spread
         self.upper_ = q3 + self.factor * spread
+
         return self
 
     def transform(self, X):
-        return np.clip(np.asarray(X, dtype=float), self.lower_, self.upper_)
+        return np.clip(
+            np.asarray(X, dtype=float),
+            self.lower_,
+            self.upper_
+        )
 
+    def get_feature_names_out(self, input_features=None):
+        if input_features is None:
+            return np.asarray(
+                [f"x{i}" for i in range(len(self.lower_))],
+                dtype=object
+            )
 
-def build_preprocessor(feature_columns=FEATURE_COLUMNS):
-    numeric_pipeline = Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
-        ("outlier_clipper", IQRClipper()),
-        ("scaler", StandardScaler()),
-    ])
+        return np.asarray(input_features, dtype=object)
+
+def build_preprocessor(feature_columns=FEATURE_COLUMNS, preprocessing_config=None):
+    if preprocessing_config is None:
+        preprocessing_config = {
+            "imputation_strategy": "median",
+            "scaling": True,
+            "outlier_clipping": True,
+        }
+
+    imputation_strategy = preprocessing_config["imputation_strategy"]
+
+    allowed_strategies = ["mean", "median", "most_frequent", "constant"]
+
+    if imputation_strategy not in allowed_strategies:
+        raise ValueError(
+            f"Unsupported imputation strategy: {imputation_strategy}"
+        )
+
+    numeric_steps = [
+        (
+    "imputer",
+    SimpleImputer(
+        strategy=imputation_strategy,
+        fill_value=preprocessing_config.get("imputation_fill_value", 0)
+    )
+)
+    ]
+
+    if preprocessing_config["outlier_clipping"]:
+        numeric_steps.append(
+            ("outlier_clipper", IQRClipper())
+        )
+
+    if preprocessing_config["scaling"]:
+        numeric_steps.append(
+            ("scaler", StandardScaler())
+        )
+
+    numeric_pipeline = Pipeline(numeric_steps)
+
     return ColumnTransformer(
         [("numeric", numeric_pipeline, list(feature_columns))],
         remainder="drop",

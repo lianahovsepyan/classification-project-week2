@@ -1,24 +1,136 @@
+
 """Run the complete, reproducible tabular classification workflow."""
+
 from pathlib import Path
+from datetime import datetime
 import json
+
 import joblib
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (accuracy_score, precision_score, recall_score,
-                             f1_score, roc_auc_score, confusion_matrix)
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    confusion_matrix,
+)
 from sklearn.pipeline import Pipeline
-from preprocessing import (FEATURE_COLUMNS, TARGET_COLUMN, RANDOM_STATE,
-                           load_datasets, clean_training_data,
-                           clean_validation_data, build_preprocessor)
+
+from preprocessing import (
+    FEATURE_COLUMNS,
+    TARGET_COLUMN,
+    load_datasets,
+    clean_training_data,
+    clean_validation_data,
+    build_preprocessor,
+)
+
 
 ROOT = Path(__file__).resolve().parent
 DATA, ARTIFACTS = ROOT / "data", ROOT / "artifacts"
 MODELS, RESULTS, FIGURES = ROOT / "models", ROOT / "results", ROOT / "figures"
+
+CONFIG_PATH = ROOT / "config.json"
+
+
+def load_config():
+    """Load project settings from the JSON configuration file."""
+    with CONFIG_PATH.open("r", encoding="utf-8") as file:
+        config = json.load(file)
+
+    return config
+
 for folder in (ARTIFACTS, MODELS, RESULTS, FIGURES):
+
     folder.mkdir(parents=True, exist_ok=True)
+
+
+
+
+def save_run_history(config, comparison, best_name, best_threshold):
+    """Append the current experiment and preserve previous history."""
+
+    import csv
+
+    history_path = RESULTS / "run_history.csv"
+
+    run_record = {
+        "run_time": datetime.now().isoformat(timespec="seconds"),
+        "selected_model": best_name,
+        "selected_threshold": best_threshold,
+        "config": json.dumps(config, sort_keys=True),
+    }
+
+    for _, row in comparison.iterrows():
+
+        full_model_name = row["model"]
+        algorithm, configuration = full_model_name.split(" - ", 1)
+
+        algorithm_key = algorithm.lower().replace(" ", "_")
+
+        configuration_key = (
+            configuration.lower()
+            .replace(".", "_")
+            .replace("-", "_")
+            .replace(" ", "_")
+        )
+
+        model_key = f"{algorithm_key}_{configuration_key}"
+
+        for metric in [
+            "selected_threshold",
+            "accuracy",
+            "precision",
+            "recall",
+            "f1",
+            "roc_auc"
+        ]:
+            if metric == "selected_threshold":
+                run_record[f"{model_key}_{metric}"] = row[metric]
+            else:
+                run_record[f"{model_key}_{metric}"] = row[metric]
+
+    # Read the existing file as raw text to preserve old records
+    if history_path.exists() and history_path.stat().st_size > 0:
+        with history_path.open("r", encoding="utf-8-sig", newline="") as file:
+            old_lines = file.readlines()
+
+        old_header = next(csv.reader([old_lines[0].strip()]))
+
+        # Keep all old columns and add new columns
+        all_columns = list(old_header)
+
+        for column in run_record:
+            if column not in all_columns:
+                all_columns.append(column)
+
+        # Preserve the old rows and append the new row
+        with history_path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(all_columns)
+
+            for line in old_lines[1:]:
+                old_row = next(csv.reader([line.strip()]))
+                writer.writerow(old_row + [""] * (len(all_columns) - len(old_row)))
+
+            writer.writerow([
+                run_record.get(column, "")
+                for column in all_columns
+            ])
+
+    else:
+        with history_path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(run_record.keys()))
+            writer.writeheader()
+            writer.writerow(run_record)
+
+
 
 
 def count_outliers(frame):
@@ -30,7 +142,101 @@ def count_outliers(frame):
     return counts
 
 
-def inspect_data(train_raw, val_raw, train, val):
+
+def get_outlier_diagnostics(train_raw, val_raw, preprocessing_config):
+    diagnostics = {}
+
+    for feature in FEATURE_COLUMNS:
+        # 1. Determine the imputation value using training data only
+        strategy = preprocessing_config["imputation_strategy"]
+
+        if strategy == "median":
+            fill_value = train_raw[feature].median()
+
+        elif strategy == "mean":
+            fill_value = train_raw[feature].mean()
+
+        elif strategy == "most_frequent":
+            fill_value = train_raw[feature].mode().iloc[0]
+
+        elif strategy == "constant":
+            fill_value = preprocessing_config.get(
+                "imputation_fill_value", 0
+            )
+
+        else:
+            raise ValueError(
+                f"Unsupported imputation strategy: {strategy}"
+            )
+
+        # 2. Impute missing values in both datasets
+        train_values = train_raw[feature].fillna(fill_value)
+        val_values = val_raw[feature].fillna(fill_value)
+
+        # 3. Calculate IQR bounds using imputed training data
+        q1 = train_values.quantile(0.25)
+        q3 = train_values.quantile(0.75)
+
+        iqr = q3 - q1
+        lower_bound = q1 - 1.5 * iqr
+        upper_bound = q3 + 1.5 * iqr
+
+        # 4. Count outliers in training and validation data
+        training_outliers = (
+            (train_values < lower_bound) |
+            (train_values > upper_bound)
+        ).sum()
+
+        validation_outliers = (
+            (val_values < lower_bound) |
+            (val_values > upper_bound)
+        ).sum()
+
+        # 5. Save diagnostics for this feature
+        diagnostics[feature] = {
+            "imputation_strategy": strategy,
+            "imputation_value": float(fill_value),
+            "lower_bound": float(lower_bound),
+            "upper_bound": float(upper_bound),
+            "training_outliers": int(training_outliers),
+            "validation_outliers": int(validation_outliers)
+        }
+
+    return diagnostics
+
+
+
+def inspect_data(train_raw, val_raw, train, val, results_dir, figures_dir, preprocessing_config):
+    
+    
+    feature_diagnostics = {}
+
+    
+    if preprocessing_config["outlier_clipping"]:
+        outlier_diagnostics = get_outlier_diagnostics(
+            train_raw,
+            val_raw,
+            preprocessing_config
+        )
+    else:
+        outlier_diagnostics = {}
+
+
+    for feature in FEATURE_COLUMNS:
+        training_missing = int(train_raw[feature].isna().sum())
+        validation_missing = int(val_raw[feature].isna().sum())
+
+        feature_diagnostics[feature] = {
+            "training_missing_values": training_missing,
+            "validation_missing_values": validation_missing,
+            "training_values_to_impute": training_missing,
+            "validation_values_to_impute": validation_missing,
+            "imputation_strategy": preprocessing_config["imputation_strategy"],
+            "outlier_clipping_enabled": preprocessing_config["outlier_clipping"],
+            "scaling_enabled": preprocessing_config["scaling"]
+        }
+
+
     report = {
         "training_rows_original": int(len(train_raw)),
         "validation_rows_original": int(len(val_raw)),
@@ -45,30 +251,120 @@ def inspect_data(train_raw, val_raw, train, val):
         "training_class_counts": train[TARGET_COLUMN].value_counts().sort_index().astype(int).to_dict(),
         "validation_class_counts": val[TARGET_COLUMN].value_counts().sort_index().astype(int).to_dict(),
         "training_outliers_by_iqr_rule": count_outliers(train_raw),
+        "outlier_preprocessing_diagnostics": outlier_diagnostics,
         "train_validation_overlapping_rows": int(len(train.merge(val, on=FEATURE_COLUMNS + [TARGET_COLUMN]))),
         "training_feature_summary": train[FEATURE_COLUMNS].describe().to_dict(),
         "validation_feature_summary": val[FEATURE_COLUMNS].describe().to_dict(),
+        "feature_preprocessing_diagnostics": feature_diagnostics
     }
-    (RESULTS / "data_inspection.json").write_text(json.dumps(report, indent=2, default=str))
+
+    (results_dir / "data_inspection.json").write_text(json.dumps(report, indent=2, default=str))
     train[TARGET_COLUMN].value_counts().sort_index().plot(kind="bar", figsize=(6, 4))
     plt.title("Training target distribution")
     plt.xlabel("Target class")
     plt.ylabel("Row count")
     plt.tight_layout()
-    plt.savefig(FIGURES / "class_balance.png", dpi=150)
+    plt.savefig(figures_dir / "class_balance.png", dpi=150)
     plt.close()
+def tune_threshold(y_true, probabilities, threshold_config):
+    if not threshold_config["enabled"]:
+        threshold = 0.5
+        predictions = (probabilities >= threshold).astype(int)
+        return threshold, predictions
 
+    start = threshold_config["start"]
+    stop = threshold_config["stop"]
+    step = threshold_config["step"]
+    metric_name = threshold_config["metric"]
 
-def fit_evaluate(name, estimator, X_train, y_train, X_val, y_val):
+    if step <= 0 or start < 0 or stop > 1 or start > stop:
+        raise ValueError("Invalid threshold range or step.")
+
+    metric_functions = {
+        "f1": f1_score,
+        "precision": precision_score,
+        "recall": recall_score,
+        "accuracy": accuracy_score,
+    }
+
+    if metric_name not in metric_functions:
+        raise ValueError(f"Unsupported threshold metric: {metric_name}")
+
+    metric_function = metric_functions[metric_name]
+
+    thresholds = np.arange(start, stop + step / 2, step)
+    thresholds = thresholds[thresholds <= stop + 1e-9]
+
+    best_threshold = None
+    best_score = -1
+    best_predictions = None
+
+    for threshold in thresholds:
+        predictions = (probabilities >= threshold).astype(int)
+
+        if metric_name == "accuracy":
+            score = metric_function(y_true, predictions)
+        else:
+            score = metric_function(
+                y_true, predictions, zero_division=0
+            )
+
+        if score > best_score:
+            best_score = score
+            best_threshold = float(threshold)
+            best_predictions = predictions
+
+    return best_threshold, best_predictions
+def review_errors(X_val, y_val, predictions, probabilities):
+    error_review = X_val.copy()
+
+    error_review["actual"] = y_val.to_numpy()
+    error_review["predicted"] = predictions
+    error_review["probability_class_1"] = probabilities
+
+    false_positives = error_review[
+        (error_review["actual"] == 0) &
+        (error_review["predicted"] == 1)
+    ].copy()
+
+    false_negatives = error_review[
+        (error_review["actual"] == 1) &
+        (error_review["predicted"] == 0)
+    ].copy()
+
+    return false_positives, false_negatives
+
+def fit_evaluate(
+    name,
+    estimator,
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+    preprocessing_config,
+    threshold_config,
+    models_dir
+):
     pipeline = Pipeline([
-        ("preprocessing", build_preprocessor()),
+        ("preprocessing", build_preprocessor(
+            feature_columns=FEATURE_COLUMNS,
+            preprocessing_config=preprocessing_config
+        )),
         ("classifier", estimator),
     ])
     pipeline.fit(X_train, y_train)
-    predictions = pipeline.predict(X_val)
+
     probabilities = pipeline.predict_proba(X_val)[:, 1]
+
+    best_threshold, predictions = tune_threshold(
+        y_val,
+        probabilities,
+        threshold_config
+    )
     metrics = {
+        
         "model": name,
+        "selected_threshold": best_threshold,
         "accuracy": accuracy_score(y_val, predictions),
         "precision": precision_score(y_val, predictions, zero_division=0),
         "recall": recall_score(y_val, predictions, zero_division=0),
@@ -76,17 +372,42 @@ def fit_evaluate(name, estimator, X_train, y_train, X_val, y_val):
         "roc_auc": roc_auc_score(y_val, probabilities),
         "confusion_matrix": confusion_matrix(y_val, predictions).tolist(),
     }
-    joblib.dump(pipeline, MODELS / f"{name.lower().replace(' ', '_')}.joblib")
+    joblib.dump(
+    pipeline,
+    models_dir / f"{name.lower().replace(' ', '_')}.joblib"
+)
     return pipeline, predictions, probabilities, metrics
 
 
 def main():
-    train_raw, val_raw = load_datasets(DATA / "dataset_A_train.csv", DATA / "dataset_A_val.csv")
+    config = load_config()
+
+    # Create a unique ID for this execution
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    # Create separate output directories for this run
+    run_results = RESULTS / f"run_{run_id}"
+    run_models = MODELS / f"run_{run_id}"
+    run_artifacts = ARTIFACTS / f"run_{run_id}"
+    run_figures = FIGURES / f"run_{run_id}"
+
+    for folder in (
+        run_results,
+        run_models,
+        run_artifacts,
+        run_figures
+    ):
+        folder.mkdir(parents=True, exist_ok=False)
+
+    train_raw, val_raw = load_datasets(
+        DATA / "dataset_A_train.csv",
+        DATA / "dataset_A_val.csv"
+    )
     train, val = clean_training_data(train_raw), clean_validation_data(val_raw)
     # Keep auditable copies of the cleaned input datasets.
-    train.to_csv(ARTIFACTS / "train_clean.csv", index=False)
-    val.to_csv(ARTIFACTS / "val_clean.csv", index=False)
-    (ARTIFACTS / "preprocessing_metadata.json").write_text(json.dumps({
+    train.to_csv(run_artifacts / "train_clean.csv", index=False)
+    val.to_csv(run_artifacts / "val_clean.csv", index=False)
+    (run_artifacts / "preprocessing_metadata.json").write_text(json.dumps({
         "feature_columns": FEATURE_COLUMNS,
         "target_column": TARGET_COLUMN,
         "numeric_imputation": "median",
@@ -96,38 +417,172 @@ def main():
     }, indent=2))
     if train.empty or val.empty or train[TARGET_COLUMN].nunique() != 2 or val[TARGET_COLUMN].nunique() != 2:
         raise ValueError("Training and validation data must contain usable rows and both target classes.")
-    inspect_data(train_raw, val_raw, train, val)
+    inspect_data(
+    train_raw,
+    val_raw,
+    train,
+    val,
+    run_results,
+    run_figures,
+    config["preprocessing"]
+)
     X_train, y_train = train[FEATURE_COLUMNS], train[TARGET_COLUMN]
     X_val, y_val = val[FEATURE_COLUMNS], val[TARGET_COLUMN]
+    config = load_config()
 
-    candidates = [
-        ("Logistic Regression", LogisticRegression(random_state=RANDOM_STATE, max_iter=2000)),
-        ("Random Forest", RandomForestClassifier(n_estimators=300, random_state=RANDOM_STATE, n_jobs=-1)),
-    ]
+    random_state = config["project"]["random_state"]
+    model_configs = config["models"]
+   
+
+    
+    candidates = []
+
+    # Logistic Regression configurations
+    if model_configs["logistic_regression"]["enabled"]:
+        for lr_config in model_configs["logistic_regression"]["configurations"]:
+            model_name = f"Logistic Regression - {lr_config['name']}"
+
+            estimator = LogisticRegression(
+                C=lr_config["C"],
+                max_iter=lr_config["max_iter"],
+                class_weight=lr_config["class_weight"],
+                random_state=random_state
+            )
+
+            candidates.append((model_name, estimator))
+
+
+    # Random Forest configurations
+    if model_configs["random_forest"]["enabled"]:
+        for rf_config in model_configs["random_forest"]["configurations"]:
+            model_name = f"Random Forest - {rf_config['name']}"
+
+            estimator = RandomForestClassifier(
+                n_estimators=rf_config["n_estimators"],
+                max_depth=rf_config["max_depth"],
+                min_samples_split=rf_config["min_samples_split"],
+                min_samples_leaf=rf_config["min_samples_leaf"],
+                class_weight=rf_config["class_weight"],
+                random_state=random_state,
+                n_jobs=-1
+            )
+
+            candidates.append((model_name, estimator))
+
+
+    if not candidates:
+        raise ValueError("At least one model must be enabled in config.json.")
+
     fitted, rows, details = {}, [], {}
     for name, estimator in candidates:
-        pipeline, predictions, probabilities, metrics = fit_evaluate(name, estimator, X_train, y_train, X_val, y_val)
+        pipeline, predictions, probabilities, metrics = fit_evaluate(
+    name,
+    estimator,
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+    config["preprocessing"],
+    config["threshold_tuning"],
+    run_models
+)
+        false_positives, false_negatives = review_errors(
+    X_val,
+    y_val,
+    predictions,
+    probabilities
+)
+
+        false_positives.to_csv(
+    run_results / f"{name.lower().replace(' ', '_')}_false_positives.csv",
+    index=False
+)
+
+        false_negatives.to_csv(
+    run_results / f"{name.lower().replace(' ', '_')}_false_negatives.csv",
+    index=False
+)
         fitted[name] = pipeline
         rows.append({key: value for key, value in metrics.items() if key != "confusion_matrix"})
         details[name] = metrics
 
     comparison = pd.DataFrame(rows).sort_values(["f1", "roc_auc", "accuracy"], ascending=False).reset_index(drop=True)
-    comparison.to_csv(RESULTS / "model_comparison.csv", index=False)
-    (RESULTS / "evaluation_details.json").write_text(json.dumps(details, indent=2))
+    comparison.to_csv(run_results / "model_comparison.csv", index=False)
+    (run_results / "evaluation_details.json").write_text(json.dumps(details, indent=2))
     best_name = comparison.loc[0, "model"]
     best_pipeline = fitted[best_name]
-    joblib.dump(best_pipeline, MODELS / "best_model.joblib")
-    # Export the selected fitted transformer separately for inspection/reuse.
-    joblib.dump(best_pipeline.named_steps["preprocessing"], ARTIFACTS / "preprocessor.joblib")
+    # Extract feature coefficients from the selected model
+    classifier = best_pipeline.named_steps["classifier"]
 
-    reloaded = joblib.load(MODELS / "best_model.joblib")
-    original_predictions = best_pipeline.predict(X_val)
-    reloaded_predictions = reloaded.predict(X_val)
+    feature_names = best_pipeline.named_steps[
+    "preprocessing"
+    ].get_feature_names_out()
+
+    if hasattr(classifier, "coef_"):
+      importance_values = classifier.coef_[0]
+
+    elif hasattr(classifier, "feature_importances_"):
+      importance_values = classifier.feature_importances_
+
+    else:
+     raise ValueError(
+        "The selected model does not provide feature importance."
+    )
+
+    feature_importance = pd.DataFrame({
+      "feature": feature_names,
+      "importance": importance_values
+    })
+
+    feature_importance["absolute_importance"] = (
+    feature_importance["importance"].abs()
+    )
+
+    feature_importance = feature_importance.sort_values(
+    by="absolute_importance",
+    ascending=False
+    )
+
+    feature_importance.to_csv(
+    run_results  / "feature_importance.csv",
+    index=False
+     )
+
+    print("\nFeature Importance:")
+    print(feature_importance.to_string(index=False))
+    joblib.dump(best_pipeline, run_models / "best_model.joblib")
+    # Export the selected fitted transformer separately for inspection/reuse.
+    joblib.dump(best_pipeline.named_steps["preprocessing"], run_artifacts/ "preprocessor.joblib")
+
+    reloaded = joblib.load(run_models / "best_model.joblib")
+
+    best_threshold = float(comparison.loc[0, "selected_threshold"])
+    save_run_history(
+        config,
+        comparison,
+        best_name,
+        best_threshold
+    )
+
+    original_probabilities = best_pipeline.predict_proba(X_val)[:, 1]
+    reloaded_probabilities = reloaded.predict_proba(X_val)[:, 1]
+
+    original_predictions = (
+    original_probabilities >= best_threshold
+    ).astype(int)
+
+    reloaded_predictions = (
+    reloaded_probabilities >= best_threshold
+    ).astype(int)
+
     if not np.array_equal(original_predictions, reloaded_predictions):
-        raise AssertionError("Reloaded model predictions differ from the original predictions.")
-    best_probabilities = reloaded.predict_proba(X_val)[:, 1]
+       raise AssertionError(
+        "Reloaded model predictions differ from the original predictions."
+    )
+
+    best_probabilities = reloaded_probabilities
     pd.DataFrame({"actual": y_val.to_numpy(), "predicted": reloaded_predictions,
-                  "probability_class_1": best_probabilities}).to_csv(RESULTS / "validation_predictions.csv", index=False)
+                  "probability_class_1": best_probabilities}).to_csv(run_results / "validation_predictions.csv", index=False)
 
     # Three rows made up by hand (not taken from either dataset).
     # example_3 has a missing feature_2 to show the saved imputer works.
@@ -139,7 +594,7 @@ def main():
     synthetic.insert(0, "example_id", ["example_1", "example_2", "example_3"])
     synthetic["predicted_class"] = reloaded.predict(synthetic[FEATURE_COLUMNS])
     synthetic["probability_class_1"] = reloaded.predict_proba(synthetic[FEATURE_COLUMNS])[:, 1]
-    synthetic.to_csv(RESULTS / "three_example_predictions.csv", index=False)
+    synthetic.to_csv(run_results / "three_example_predictions.csv", index=False)
 
     print("Validation comparison:\n", comparison.to_string(index=False))
     runner = comparison.loc[1]
@@ -147,6 +602,54 @@ def main():
           f"ROC-AUC {comparison.loc[0, 'roc_auc']:.3f} vs {runner['roc_auc']:.3f}). Rule: highest F1, then ROC-AUC, then accuracy.")
     print("Reload verification: passed")
     print("Synthetic example predictions:\n", synthetic.to_string(index=False))
+
+    # Load external data without target labels
+    external_data = pd.read_csv(DATA / "external_input.csv")
+
+    # Validate the required feature columns
+    missing_columns = [
+        column for column in FEATURE_COLUMNS
+        if column not in external_data.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"External data is missing columns: {missing_columns}"
+        )
+
+    # Keep only the required features in the correct order
+    external_data = external_data[FEATURE_COLUMNS].copy()
+
+    # Convert feature values to numeric
+    for column in FEATURE_COLUMNS:
+        external_data[column] = pd.to_numeric(
+            external_data[column],
+            errors="coerce"
+        )
+
+    # Generate predictions and probabilities
+    external_probabilities = best_pipeline.predict_proba(
+        external_data
+    )[:, 1]
+
+    external_predictions = (
+        external_probabilities >= best_threshold
+    ).astype(int)
+
+    # Save prediction results
+    external_results = external_data.copy()
+
+    external_results["predicted_class"] = external_predictions
+    external_results["probability_class_1"] = external_probabilities
+
+    external_results.to_csv(
+        run_results / "external_predictions.csv",
+        index=False
+    )
+
+    print("\nExternal data predictions:")
+    print(external_results.to_string(index=False))
+
 
 
 if __name__ == "__main__":

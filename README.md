@@ -1,94 +1,242 @@
-# Project
+# Configurable Binary Classification Pipeline
 
 ## Overview
 
-A reproducible binary-classification workflow for a tabular dataset. The repository includes data inspection, preprocessing, two classification models, validation-based evaluation, model selection, persistence, and prediction verification.
+A reproducible and configurable machine learning project for binary classification on tabular data.
+
+The project provides an end-to-end classification workflow, including data inspection, configurable preprocessing, multiple model configurations, threshold optimization, validation-based model selection, error analysis, feature importance analysis, model persistence, and predictions on external datasets.
+
+The pipeline is designed to support repeatable experiments while preserving the outputs of individual runs.
 
 ## Dataset
 
-The `data/` directory contains the training and validation CSV files. Each file has four numerical input columns (`feature_1` through `feature_4`) and one binary target column (`label`, values 0 and 1). The feature and target meanings are intentionally left unspecified.
+The `data/` directory contains the training and validation CSV files.
+
+Each dataset contains:
+- Four numerical input features: `feature_1`, `feature_2`, `feature_3`, and `feature_4`
+- One binary target column: `label` (0 or 1)
+
+The meanings of the features and target are intentionally left unspecified.
 
 ## Requirements
 
-Python 3.9 or newer.
+- Python 3.9 or newer
+- Pandas
+- NumPy
+- Scikit-learn
+- Matplotlib
+- Joblib
 
-Libraries: Pandas, NumPy, Scikit-learn, Matplotlib, Joblib.
-
-## Setup and run
-
-From the repository root:
+Install the dependencies using:
 
 ```bash
 python -m pip install -r requirements.txt
+```
+
+## Setup and Execution
+
+Clone the repository and navigate to the project directory.
+
+Install the required dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Run the complete classification workflow:
+
+```bash
 python main.py
 ```
 
-The command runs the complete workflow and writes generated outputs to `artifacts/`, `models/`, `results/`, and `figures/`.
+The project configuration is defined in `config.json`.
 
-## Workflow
+To run predictions using the saved model through the command-line interface:
 
-1. Load the training and validation datasets and validate their required columns and target values.
-2. Inspect feature ranges, missing values, duplicate rows, and target-class balance.
-3. Remove rows with invalid targets and remove exact duplicates from the training set. Missing feature values are retained for imputation.
-4. Fit median imputation, IQR-based outlier clipping, and standardization inside each model pipeline. All preprocessing is fitted on training data only.
-5. Train Logistic Regression and Random Forest using fixed random seeds.
-6. Evaluate both models on the validation set using accuracy, precision, recall, F1-score, and ROC-AUC.
-7. Select the model by highest F1-score, then ROC-AUC, then accuracy.
-8. Save each fitted pipeline and the selected complete pipeline.
-9. Reload the selected pipeline, verify that validation predictions are unchanged, and generate predictions for three hand-made feature rows.
+```bash
+python predict.py
+```
 
-## Outputs
+## Project Workflow
 
-- `artifacts/train_clean.csv` and `artifacts/val_clean.csv` — cleaned datasets.
-- `artifacts/preprocessor.joblib` — fitted preprocessing transformer from the selected pipeline.
-- `artifacts/preprocessing_metadata.json` — preprocessing configuration and fit-scope notes.
-- `results/data_inspection.json` — dataset structure and quality summary.
-- `results/model_comparison.csv` — validation metrics for both models.
-- `results/evaluation_details.json` — metrics and confusion matrices.
-- `results/validation_predictions.csv` — validation targets, predictions, and probabilities.
-- `results/three_example_predictions.csv` — three hand-made test rows and predictions.
-- `models/logistic_regression.joblib` — fitted baseline pipeline.
-- `models/random_forest.joblib` — fitted second pipeline.
-- `models/best_model.joblib` — selected preprocessing-and-classification pipeline.
-- `figures/class_balance.png` — training target distribution.
+The pipeline performs the following steps:
 
-## Notes
+1. **Data Loading and Validation**  
+   Loads the training and validation datasets and checks required columns and target values.
 
-- The validation dataset is never used to fit preprocessing or train a classifier.
-- The saved model includes preprocessing; supply the four feature columns in their original names when making predictions.
-- The three example rows are made up by hand (one has a missing value) and have no true labels; they only show that the reloaded model returns valid predictions.
-- Model scores are generated at run time and are not hard-coded.
+2. **Data Inspection**  
+   Analyzes feature distributions, missing values, duplicate rows, outliers, and target-class balance.
 
-## Project structure
+3. **Data Cleaning**  
+   Removes invalid target rows and exact duplicate rows from the training dataset while retaining missing feature values for preprocessing.
+
+4. **Configurable Preprocessing**  
+   Applies the preprocessing settings defined in `config.json`, including:
+   - Missing-value imputation
+   - IQR-based outlier clipping
+   - Feature scaling
+
+   Preprocessing transformations are fitted on training data only.
+
+5. **Multiple Model Configurations**  
+   Supports multiple configurations of:
+   - Logistic Regression
+   - Random Forest
+
+   Each enabled configuration is trained and evaluated during the same execution.
+
+6. **Threshold Optimization**  
+   Searches for an appropriate classification threshold using the configured metric and threshold range.
+
+7. **Model Evaluation and Selection**  
+   Evaluates each candidate using:
+   - Accuracy
+   - Precision
+   - Recall
+   - F1-score
+   - ROC-AUC
+
+   The selected model is determined by the following priority:
+   1. Highest F1-score
+   2. Highest ROC-AUC in case of a tie
+   3. Highest accuracy if the previous metrics are tied
+
+8. **Error Analysis**  
+   Generates separate reports for false positives and false negatives, including the corresponding feature values.
+
+9. **Feature Importance Analysis**  
+   Exports model coefficients or feature importance information to help examine the contribution of individual features.
+
+10. **External Data Predictions**  
+    Accepts external input data and generates predicted classes and class probabilities using the selected trained pipeline.
+
+11. **Prediction Interface**  
+    Provides a simple Python command-line interface for making predictions with the saved model.
+
+12. **Experiment History and Reproducibility**  
+    Records model configurations, selected thresholds, and evaluation metrics in a run history file.
+
+13. **Model Persistence and Verification**  
+    Saves fitted pipelines, reloads the selected model, and verifies that predictions remain consistent after reloading.
+
+14. **Safe Experiment Reruns**  
+    Creates separate timestamped output directories for each execution to prevent previous experiment results from being unintentionally overwritten.
+
+## Configuration
+
+The `config.json` file controls the experiment settings.
+
+It includes:
+
+- Project name and random seed
+- Enabled model families
+- Multiple hyperparameter configurations for each model
+- Missing-value imputation strategy
+- Outlier clipping settings
+- Feature scaling settings
+- Threshold optimization settings and evaluation metric
+
+This allows experiments to be modified without changing the main training code.
+
+## Generated Outputs
+
+Each execution creates timestamped directories under `results/`, `models/`, `artifacts/`, and `figures/`.
+
+### Results
+
+The results directory contains:
+
+- `data_inspection.json` — dataset quality and preprocessing diagnostics
+- `model_comparison.csv` — validation metrics and selected thresholds for all model configurations
+- `evaluation_details.json` — detailed evaluation information and confusion matrices
+- `validation_predictions.csv` — validation predictions and probabilities
+- `three_example_predictions.csv` — predictions for synthetic example inputs
+- `external_predictions.csv` — predictions for external input data
+- `feature_importance.csv` — model coefficients or feature importance values
+- False-positive and false-negative CSV reports for each model configuration
+
+The `run_history.csv` file is maintained in the main `results/` directory and records experiment history.
+
+### Models
+
+The `models/` directory contains timestamped experiment folders with saved fitted model pipelines and the selected model.
+
+### Artifacts
+
+The `artifacts/` directory stores generated datasets, fitted preprocessing components, and preprocessing metadata.
+
+### Figures
+
+The `figures/` directory stores visual outputs generated during the workflow.
+
+## Evaluation Results
+
+In the current experiment, the selected configuration was:
+
+**Logistic Regression — `lr_C_10`**
+
+| Metric | Validation Result |
+|---|---:|
+| Accuracy | 98.77% |
+| Precision | 100.00% |
+| Recall | 95.83% |
+| F1-score | 97.87% |
+| ROC-AUC | 98.70% |
+| Selected threshold | 0.65 |
+
+These values are results from one execution and are not hard-coded. They may change when the dataset or configuration changes.
+
+## Reproducibility and Data Leakage Prevention
+
+- A fixed random seed is used for reproducible experiments.
+- Preprocessing is fitted on training data only.
+- The validation dataset is reserved for model evaluation and selection.
+- The saved prediction pipeline includes preprocessing and classification.
+- Each execution stores its outputs in separate timestamped directories.
+- Experiment history is preserved across executions.
+
+## Project Structure
 
 ```text
-project/
+classification-project/
+│
 ├── data/
 │   ├── dataset_A_train.csv
 │   └── dataset_A_val.csv
+│
 ├── artifacts/
-│   ├── preprocessor.joblib
-│   ├── preprocessing_metadata.json
-│   ├── train_clean.csv
-│   └── val_clean.csv
+│   └── run_<timestamp>/
+│
 ├── models/
-│   ├── best_model.joblib
-│   ├── logistic_regression.joblib
-│   └── random_forest.joblib
+│   └── run_<timestamp>/
+│
 ├── results/
-│   ├── data_inspection.json
-│   ├── evaluation_details.json
-│   ├── model_comparison.csv
-│   ├── three_example_predictions.csv
-│   └── validation_predictions.csv
+│   ├── run_<timestamp>/
+│   └── run_history.csv
+│
 ├── figures/
-│   └── class_balance.png
+│   └── run_<timestamp>/
+│
 ├── main.py
+├── predict.py
 ├── preprocessing.py
+├── config.json
 ├── requirements.txt
+├── .gitignore
 └── README.md
 ```
 
+## Technologies
+
+- Python
+- Pandas
+- NumPy
+- Scikit-learn
+- Matplotlib
+- Joblib
+- JSON Configuration
+- Machine Learning Pipelines
+
 ## Keywords
 
-**Binary Classification · Numeric Features · Model Selection**
+**Machine Learning · Binary Classification · Logistic Regression · Random Forest · Data Preprocessing · Hyperparameter Configuration · Threshold Optimization · Model Evaluation · Feature Importance · Error Analysis · Reproducible Experiments**
