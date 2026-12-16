@@ -140,6 +140,34 @@ The pipeline performs the following steps:
 14. **Safe Experiment Reruns**  
     Creates separate timestamped output directories for each execution to prevent previous experiment results from being unintentionally overwritten.
 
+15. **Named Model Snapshots**
+    Saves named versions of trained pipelines, including the preprocessing component, classifier, selected threshold, and metadata. Existing snapshots are preserved to avoid accidental overwrites.
+
+16. **Snapshot Comparison**
+    Evaluates two saved snapshots on the same validation dataset and compares accuracy, precision, recall, F1-score, and ROC-AUC.
+
+17. **Prediction Disagreement Analysis**
+    Identifies validation samples where two snapshots produce different predictions and exports representative disagreement cases.
+
+18. **Robustness Evaluation**
+    Uses bootstrap resampling of fixed validation predictions to estimate metric variability and confidence intervals. This evaluates validation-sample variability without retraining the models.
+
+19. **Calibration Analysis**
+    Evaluates probability quality using Brier Score, Log Loss, and probability bins comparing predicted probabilities with observed positive rates.
+
+20. **Batch Inference**
+    Supports CSV-based prediction using a selected named snapshot. Predictions, class probabilities, confidence values, threshold, and snapshot name are exported to an output CSV file.
+
+21. **Structured Evaluation Reports**
+    Exports model comparison and evaluation results in JSON and Markdown formats.
+
+22. **Evidence Bundle**
+    Collects generated evaluation outputs, snapshot metadata, and experiment artifacts into a ZIP archive.
+
+23. **Automated Tests**
+    Uses Python's built-in `unittest` framework to test snapshot saving and loading, batch prediction threshold behavior, and structured report generation.
+
+
 ## Configuration
 
 The `config.json` file controls the experiment settings.
@@ -155,6 +183,56 @@ It includes:
 - Threshold optimization settings and evaluation metric
 
 This allows experiments to be modified without changing the main training code.
+
+## Snapshot Management and Evaluation
+
+The project supports saving and loading named model snapshots. Each snapshot stores:
+
+- The complete fitted preprocessing and classification pipeline
+- The classifier component
+- The preprocessing component
+- The selected decision threshold
+- Metadata describing the model, configuration, and evaluation results
+
+Two snapshots can be evaluated on the same validation dataset to compare their classification performance.
+
+Additional evaluation tools include:
+
+- Prediction disagreement analysis
+- Bootstrap-based robustness evaluation
+- Probability calibration analysis
+- Structured JSON and Markdown report generation
+
+### Batch Prediction
+
+Batch inference can be performed using an existing named snapshot:
+
+```bash
+python predict.py --batch \
+    --snapshot week3_baseline \
+    --input data/external_input.csv \
+    --output results/batch_predictions.csv
+```
+
+The input CSV must contain the required feature columns:
+
+- `feature_1`
+- `feature_2`
+- `feature_3`
+- `feature_4`
+
+The output CSV includes the predicted class, probability, confidence, selected threshold, and snapshot name.
+
+### Running Automated Tests
+
+Run the project's automated tests with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The tests cover snapshot persistence, batch prediction threshold behavior, and structured report generation.
+
 
 ## Generated Outputs
 
@@ -221,32 +299,41 @@ For an unbiased final performance assessment, the selected model should be evalu
 ## Project Structure
 
 ```text
+
 classification-project/
 │
 ├── data/
-│   ├── dataset_A_train.csv
-│   └── dataset_A_val.csv
 │
 ├── artifacts/
-│   └── run_<timestamp>/
+│   ├── structured_report/
+│   ├── evidence_bundle.zip
+│   ├── prediction_disagreements.csv
+│   ├── robustness_report.csv
+│   ├── calibration_bins.csv
+│   └── calibration_summary.csv
+│
+├── snapshots/
+│   ├── week3_baseline/
+│   └── week3_rf_depth10/
 │
 ├── models/
-│   └── run_<timestamp>/
-│
 ├── results/
-│   ├── run_<timestamp>/
-│   └── run_history.csv
-│
 ├── figures/
-│   └── run_<timestamp>/
+│
+├── tests/
+│   └── test_week3.py
 │
 ├── main.py
 ├── predict.py
 ├── preprocessing.py
+├── snapshots.py
+├── snapshot_comparison.py
+├── evidence_bundle.py
 ├── config.json
 ├── requirements.txt
 ├── .gitignore
 └── README.md
+
 ```
 
 ## Technologies

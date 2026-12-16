@@ -21,7 +21,7 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 from sklearn.pipeline import Pipeline
-
+from snapshots import save_snapshot, load_snapshot, list_snapshots
 from preprocessing import (
     FEATURE_COLUMNS,
     TARGET_COLUMN,
@@ -609,7 +609,85 @@ def main():
         best_name,
         best_threshold
     )
+    snapshot_name = input(
+        "\nEnter a name for this model snapshot "
+        "(press Enter to skip): "
+    ).strip()
 
+    if snapshot_name:
+        snapshot_path = save_snapshot(
+            name=snapshot_name,
+            pipeline=best_pipeline,
+            threshold=best_threshold,
+            metadata={
+                "model_name": best_name,
+                "run_id": str(run_id),
+                "feature_columns": FEATURE_COLUMNS,
+                "target_column": TARGET_COLUMN,
+                "config": config,
+                "metrics": comparison.loc[
+                    comparison["model"] == best_name
+                ].iloc[0].to_dict(),
+                "preprocessing_metadata": preprocessing_metadata,
+            },
+        )
+
+        print(f"Snapshot saved successfully: {snapshot_path}")
+
+        print("\nAvailable models for an additional snapshot:")
+
+    other_models = [
+        name for name in fitted.keys()
+        if name != best_name
+    ]
+
+    for index, model_name in enumerate(other_models, start=1):
+        print(f"{index}. {model_name}")
+
+    model_choice = input(
+        "\nChoose a model number (press Enter to skip): "
+    ).strip()
+
+    if model_choice:
+        selected_index = int(model_choice) - 1
+
+        if selected_index < 0 or selected_index >= len(other_models):
+            raise ValueError("Invalid model selection.")
+
+        selected_name = other_models[selected_index]
+        selected_pipeline = fitted[selected_name]
+
+        selected_row = comparison.loc[
+            comparison["model"] == selected_name
+        ].iloc[0]
+
+        selected_threshold = float(
+            selected_row["selected_threshold"]
+        )
+
+        second_snapshot_name = input(
+            "Enter a name for the additional snapshot: "
+        ).strip()
+
+        if second_snapshot_name:
+            second_snapshot_path = save_snapshot(
+                name=second_snapshot_name,
+                pipeline=selected_pipeline,
+                threshold=selected_threshold,
+                metadata={
+                    "model_name": selected_name,
+                    "run_id": str(run_id),
+                    "feature_columns": FEATURE_COLUMNS,
+                    "target_column": TARGET_COLUMN,
+                    "config": config,
+                    "metrics": selected_row.to_dict(),
+                    "preprocessing_metadata": preprocessing_metadata,
+                },
+            )
+
+            print(
+                f"Additional snapshot saved: {second_snapshot_path}"
+            )
     original_probabilities = best_pipeline.predict_proba(X_val)[:, 1]
     reloaded_probabilities = reloaded.predict_proba(X_val)[:, 1]
 

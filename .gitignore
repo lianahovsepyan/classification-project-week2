@@ -25,6 +25,7 @@ artifacts/
 models/
 results/
 figures/
+snapshots/
 
 # Jupyter
 .ipynb_checkpoints/
