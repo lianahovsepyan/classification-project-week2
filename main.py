@@ -3,6 +3,7 @@
 
 from pathlib import Path
 from datetime import datetime
+import argparse
 import json
 
 import joblib
@@ -21,7 +22,13 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 from sklearn.pipeline import Pipeline
-from snapshots import save_snapshot, load_snapshot, list_snapshots
+from snapshots import (
+    save_snapshot,
+    load_snapshot,
+    list_snapshots,
+    validate_snapshot_name,
+    SNAPSHOTS_DIR,
+)
 from preprocessing import (
     FEATURE_COLUMNS,
     TARGET_COLUMN,
@@ -30,7 +37,13 @@ from preprocessing import (
     clean_validation_data,
     build_preprocessor,
 )
-
+from snapshot_comparison import (
+    compare_snapshots,
+    analyze_prediction_disagreements,
+    bootstrap_robustness_evaluation,
+    calibration_analysis,
+    export_structured_report,
+)
 
 ROOT = Path(__file__).resolve().parent
 DATA, ARTIFACTS = ROOT / "data", ROOT / "artifacts"
@@ -400,11 +413,100 @@ def fit_evaluate(
     return pipeline, predictions, probabilities, metrics
 
 
-def main():
+def build_argument_parser():
+    """Create command-line options for reproducible, non-interactive runs."""
+    parser = argparse.ArgumentParser(
+        description="Train and evaluate the configurable classification pipeline."
+    )
+    parser.add_argument(
+        "--snapshot-name",
+        help="Optional name for saving the selected best model snapshot.",
+    )
+    parser.add_argument(
+        "--additional-snapshot-model",
+        help=(
+            "Exact model label to save as a second snapshot, for example "
+            "'Random Forest - rf_200_trees_depth_10'."
+        ),
+    )
+    parser.add_argument(
+        "--additional-snapshot-name",
+        help="Name for the additional model snapshot.",
+    )
+    return parser
+
+
+def validate_snapshot_options(args, config):
+    """Validate all requested snapshot names before model training starts."""
+    requested_names = []
+
+    for argument_name in ("snapshot_name", "additional_snapshot_name"):
+        name = getattr(args, argument_name)
+        if name:
+            validated_name = validate_snapshot_name(name)
+            if validated_name != name:
+                raise ValueError(
+                    f"{argument_name.replace('_', ' ')} must not contain "
+                    "leading or trailing spaces."
+                )
+            requested_names.append(validated_name)
+            destination = SNAPSHOTS_DIR / validated_name
+            if destination.exists():
+                raise FileExistsError(
+                    f"Snapshot '{validated_name}' already exists. "
+                    "Choose a different name before starting the run."
+                )
+
+    if len(requested_names) != len(set(requested_names)):
+        raise ValueError("The two requested snapshot names must be different.")
+
+    has_additional_model = bool(args.additional_snapshot_model)
+    has_additional_name = bool(args.additional_snapshot_name)
+    if has_additional_model != has_additional_name:
+        raise ValueError(
+            "Use --additional-snapshot-model and "
+            "--additional-snapshot-name together."
+        )
+
+    if has_additional_model:
+        available_models = []
+        model_settings = config["models"]
+
+        if model_settings["logistic_regression"].get("enabled", False):
+            available_models.extend(
+                f"Logistic Regression - {item['name']}"
+                for item in model_settings["logistic_regression"].get(
+                    "configurations", []
+                )
+            )
+
+        if model_settings["random_forest"].get("enabled", False):
+            available_models.extend(
+                f"Random Forest - {item['name']}"
+                for item in model_settings["random_forest"].get(
+                    "configurations", []
+                )
+            )
+
+        if args.additional_snapshot_model not in available_models:
+            raise ValueError(
+                "Unknown additional snapshot model. Choose one of: "
+                + "; ".join(available_models)
+            )
+
+
+def main(argv=None):
+    parser = build_argument_parser()
+    args = parser.parse_args(argv)
     config = load_config()
 
-    # Validate model configuration names before starting the run.
-    validate_model_configurations(config)
+    # Validate all user-supplied snapshot options before creating run folders,
+    # loading data, or spending time fitting models.
+    try:
+        validate_model_configurations(config)
+        validate_snapshot_options(args, config)
+    except (TypeError, ValueError, FileExistsError) as error:
+        parser.error(str(error))
 
     # Create a unique ID for this execution
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -609,85 +711,111 @@ def main():
         best_name,
         best_threshold
     )
-    snapshot_name = input(
-        "\nEnter a name for this model snapshot "
-        "(press Enter to skip): "
-    ).strip()
+    snapshot_metadata = {
+        "run_id": str(run_id),
+        "feature_columns": FEATURE_COLUMNS,
+        "target_column": TARGET_COLUMN,
+        "config": config,
+        "preprocessing_metadata": preprocessing_metadata,
+    }
 
-    if snapshot_name:
+    if args.snapshot_name:
+        best_metrics = comparison.loc[
+            comparison["model"] == best_name
+        ].iloc[0].to_dict()
         snapshot_path = save_snapshot(
-            name=snapshot_name,
+            name=args.snapshot_name,
             pipeline=best_pipeline,
             threshold=best_threshold,
             metadata={
+                **snapshot_metadata,
                 "model_name": best_name,
-                "run_id": str(run_id),
-                "feature_columns": FEATURE_COLUMNS,
-                "target_column": TARGET_COLUMN,
-                "config": config,
-                "metrics": comparison.loc[
-                    comparison["model"] == best_name
-                ].iloc[0].to_dict(),
-                "preprocessing_metadata": preprocessing_metadata,
+                "metrics": best_metrics,
             },
         )
-
         print(f"Snapshot saved successfully: {snapshot_path}")
 
-        print("\nAvailable models for an additional snapshot:")
-
-    other_models = [
-        name for name in fitted.keys()
-        if name != best_name
-    ]
-
-    for index, model_name in enumerate(other_models, start=1):
-        print(f"{index}. {model_name}")
-
-    model_choice = input(
-        "\nChoose a model number (press Enter to skip): "
-    ).strip()
-
-    if model_choice:
-        selected_index = int(model_choice) - 1
-
-        if selected_index < 0 or selected_index >= len(other_models):
-            raise ValueError("Invalid model selection.")
-
-        selected_name = other_models[selected_index]
+    if args.additional_snapshot_model:
+        selected_name = args.additional_snapshot_model
         selected_pipeline = fitted[selected_name]
-
         selected_row = comparison.loc[
             comparison["model"] == selected_name
         ].iloc[0]
+        selected_threshold = float(selected_row["selected_threshold"])
+        additional_snapshot_path = save_snapshot(
+            name=args.additional_snapshot_name,
+            pipeline=selected_pipeline,
+            threshold=selected_threshold,
+            metadata={
+                **snapshot_metadata,
+                "model_name": selected_name,
+                "metrics": selected_row.to_dict(),
+            },
+        )
+        print(
+            f"Additional snapshot saved successfully: "
+            f"{additional_snapshot_path}"
+        )
+     # Run Week 3 evaluation when both snapshots are saved.
+    if args.snapshot_name and args.additional_snapshot_name:
+        week3_artifacts = ARTIFACTS / "week3_evaluation"
+        week3_artifacts.mkdir(parents=True, exist_ok=True)
 
-        selected_threshold = float(
-            selected_row["selected_threshold"]
+        print("\nRunning Week 3 snapshot evaluation...")
+
+        comparison_result = compare_snapshots(
+            args.snapshot_name,
+            args.additional_snapshot_name,
+            X_val,
+            y_val,
         )
 
-        second_snapshot_name = input(
-            "Enter a name for the additional snapshot: "
-        ).strip()
+        comparison_result["comparison"].to_csv(
+            week3_artifacts / "snapshot_comparison.csv",
+            index=True,
+        )
 
-        if second_snapshot_name:
-            second_snapshot_path = save_snapshot(
-                name=second_snapshot_name,
-                pipeline=selected_pipeline,
-                threshold=selected_threshold,
-                metadata={
-                    "model_name": selected_name,
-                    "run_id": str(run_id),
-                    "feature_columns": FEATURE_COLUMNS,
-                    "target_column": TARGET_COLUMN,
-                    "config": config,
-                    "metrics": selected_row.to_dict(),
-                    "preprocessing_metadata": preprocessing_metadata,
-                },
-            )
+        disagreements = analyze_prediction_disagreements(
+            comparison_result,
+            X_val,
+            y_val,
+            output_path=(
+                week3_artifacts / "prediction_disagreements.csv"
+            ),
+        )
 
-            print(
-                f"Additional snapshot saved: {second_snapshot_path}"
-            )
+        robustness_report = bootstrap_robustness_evaluation(
+            comparison_result,
+            y_val,
+            n_iterations=1000,
+            random_state=42,
+            output_path=(
+                week3_artifacts / "robustness_report.csv"
+            ),
+        )
+
+        calibration_result = calibration_analysis(
+            comparison_result,
+            y_val,
+            n_bins=10,
+            output_path=(
+                week3_artifacts / "calibration_bins.csv"
+            ),
+        )
+
+        report_result = export_structured_report(
+            comparison_result,
+            disagreements=disagreements,
+            robustness_report=robustness_report,
+            calibration_result=calibration_result,
+            output_dir=week3_artifacts / "structured_report",
+        )
+
+        print("\nWeek 3 evaluation completed.")
+        print("Structured report files:")
+        print(report_result["json_path"])
+        print(report_result["markdown_path"])
+
     original_probabilities = best_pipeline.predict_proba(X_val)[:, 1]
     reloaded_probabilities = reloaded.predict_proba(X_val)[:, 1]
 

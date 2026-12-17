@@ -44,6 +44,17 @@ def collect_evidence():
         ARTIFACTS / "structured_report" / "evaluation_report.json",
         ARTIFACTS / "structured_report" / "evaluation_report.md",
     ])
+    # Week 3 evaluation artifacts.
+    week3_dir = ARTIFACTS / "week3_evaluation"
+
+    if week3_dir.exists():
+        files.extend(
+            file for file in week3_dir.rglob("*")
+            if file.is_file()
+            and file.suffix.lower() in {
+                ".csv", ".json", ".md"
+            }
+        )
 
     # Snapshot metadata.
     if SNAPSHOTS.exists():
@@ -53,6 +64,11 @@ def collect_evidence():
 
                 if metadata_file.exists():
                     files.append(metadata_file)
+
+    # Main run history.
+    files.append(
+        RESULTS / "run_history.csv"
+    )
 
     # Run history and model comparison results.
     if RESULTS.exists():
@@ -65,6 +81,8 @@ def collect_evidence():
                         ".csv", ".json", ".md"
                     }
                 )
+
+
 
     # Keep only existing files and remove duplicates.
     existing_files = list(dict.fromkeys(

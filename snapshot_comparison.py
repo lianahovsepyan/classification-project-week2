@@ -1,5 +1,6 @@
 from pathlib import Path
 
+
 import numpy as np
 import pandas as pd
 
@@ -9,6 +10,7 @@ from sklearn.metrics import (
     recall_score,
     f1_score,
     roc_auc_score,
+    confusion_matrix,
 )
 
 from snapshots import load_snapshot
@@ -20,16 +22,24 @@ def calibration_analysis(
     output_path=None,
 ):
     """
-    Evaluate probability calibration for saved snapshots.
+    Evaluate confidence calibration for saved snapshots.
 
-    Lower Brier Score and Log Loss indicate better
-    probabilistic predictions.
+    Compares the model's confidence in its predicted class
+    with the actual accuracy of those predictions.
+
+    Also calculates Brier Score and Log Loss.
     """
 
     if n_bins < 1:
         raise ValueError("n_bins must be at least 1.")
 
-    y_true = np.asarray(y_val)
+    y_true = np.asarray(y_val).reshape(-1)
+
+    if len(y_true) == 0:
+        raise ValueError("Validation dataset cannot be empty.")
+
+    if not np.isin(y_true, [0, 1]).all():
+        raise ValueError("Target values must be binary (0 and 1).")
 
     if len(np.unique(y_true)) != 2:
         raise ValueError(
@@ -48,23 +58,66 @@ def calibration_analysis(
 
     for snapshot in snapshots:
         name = snapshot["snapshot_name"]
+
+        probabilities = np.asarray(
+            snapshot["probabilities"]
+        ).reshape(-1)
+
+        predictions = np.asarray(
+            snapshot["predictions"]
+        ).reshape(-1)
+
+        if not (
+            len(y_true)
+            == len(probabilities)
+            == len(predictions)
+        ):
+            raise ValueError(
+                f"Data length mismatch for snapshot: {name}"
+            )
+
         probabilities = np.clip(
-            snapshot["probabilities"],
+            probabilities,
             1e-15,
             1 - 1e-15,
         )
 
-        brier = brier_score_loss(y_true, probabilities)
-        loss = log_loss(y_true, probabilities, labels=[0, 1])
+        # Confidence in the class predicted by the model.
+        confidence = np.where(
+            predictions == 1,
+            probabilities,
+            1 - probabilities,
+        )
+
+        # 1 means correct prediction, 0 means incorrect.
+        correctness = (
+            predictions == y_true
+        ).astype(int)
+
+        brier = brier_score_loss(
+            y_true,
+            probabilities,
+        )
+
+        loss = log_loss(
+            y_true,
+            probabilities,
+            labels=[0, 1],
+        )
 
         summary_rows.append({
             "snapshot": name,
+            "accuracy": accuracy_score(
+                y_true,
+                predictions,
+            ),
+            "mean_confidence": confidence.mean(),
             "brier_score": brier,
             "log_loss": loss,
         })
 
         bin_indices = np.digitize(
-            probabilities,
+            confidence,
             bin_edges[1:-1],
         )
 
@@ -76,27 +129,37 @@ def calibration_analysis(
 
             calibration_rows.append({
                 "snapshot": name,
-                "bin": bin_number + 1,
+                "confidence_range": (
+                    f"{bin_edges[bin_number]:.1f}-"
+                    f"{bin_edges[bin_number + 1]:.1f}"
+                ),
                 "sample_count": int(mask.sum()),
-                "mean_predicted_probability": probabilities[mask].mean(),
-                "observed_positive_rate": y_true[mask].mean(),
+                "mean_confidence": float(
+                    confidence[mask].mean()
+                ),
+                "observed_accuracy": float(
+                    correctness[mask].mean()
+                ),
             })
 
     summary = pd.DataFrame(summary_rows)
     calibration = pd.DataFrame(calibration_rows)
 
-    print("\nCalibration Analysis")
+    print("\nConfidence Calibration Analysis")
     print("=" * 75)
 
     print("\nSummary Metrics:")
     print(summary.round(4).to_string(index=False))
 
-    print("\nCalibration Bins:")
+    print("\nConfidence vs Actual Accuracy:")
     print(calibration.round(4).to_string(index=False))
 
     if output_path is not None:
         output_path = Path(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
 
         summary.to_csv(
             output_path.parent / "calibration_summary.csv",
@@ -110,7 +173,9 @@ def calibration_analysis(
 
         print("\nCalibration reports saved:")
         print(output_path)
-        print(output_path.parent / "calibration_summary.csv")
+        print(
+            output_path.parent / "calibration_summary.csv"
+        )
 
     return {
         "summary": summary,
@@ -161,6 +226,13 @@ def evaluate_snapshot(snapshot, X_val, y_val):
 
     predictions = (probabilities >= threshold).astype(int)
 
+
+    tn, fp, fn, tp = confusion_matrix(
+        y_true,
+        predictions,
+        labels=[0, 1],
+    ).ravel()
+
     metrics = {
         "accuracy": accuracy_score(y_true, predictions),
         "precision": precision_score(
@@ -178,7 +250,12 @@ def evaluate_snapshot(snapshot, X_val, y_val):
             predictions,
             zero_division=0,
         ),
+        "true_positives": int(tp),
+        "true_negatives": int(tn),
+        "false_positives": int(fp),
+        "false_negatives": int(fn),
     }
+
 
     if len(np.unique(y_true)) == 2:
         metrics["roc_auc"] = roc_auc_score(
@@ -188,12 +265,51 @@ def evaluate_snapshot(snapshot, X_val, y_val):
     else:
         metrics["roc_auc"] = np.nan
 
+    model = snapshot["model"]
+
+    preprocessor = snapshot["preprocessor"]
+
+    try:
+        feature_names = list(
+            preprocessor.get_feature_names_out()
+        )
+    except (AttributeError, ValueError):
+        feature_names = list(X_val.columns)
+
+    feature_importance = []
+
+    if hasattr(model, "coef_"):
+        coefficients = np.asarray(model.coef_).ravel()
+
+        for feature, coefficient in zip(
+            feature_names, coefficients
+        ):
+            feature_importance.append({
+                "feature": feature,
+                "coefficient": float(coefficient),
+                "importance": float(abs(coefficient)),
+                "importance_type": "absolute_coefficient",
+            })
+
+    elif hasattr(model, "feature_importances_"):
+        importances = model.feature_importances_
+
+        for feature, importance in zip(
+            feature_names, importances
+        ):
+            feature_importance.append({
+                "feature": feature,
+                "importance": float(importance),
+                "importance_type": "feature_importance",
+            })
+
     return {
         "snapshot_name": snapshot["name"],
         "threshold": threshold,
         "predictions": predictions,
         "probabilities": probabilities,
         "metrics": metrics,
+        "feature_importance": feature_importance,
     }
 
 
@@ -488,6 +604,38 @@ def export_structured_report(
 
     comparison_table = pd.DataFrame(comparison_rows)
 
+    # Prepare confusion matrix results.
+    confusion_rows = []
+
+    for snapshot in snapshots:
+        metrics = snapshot["metrics"]
+
+        confusion_rows.append({
+            "snapshot": snapshot["snapshot_name"],
+            "true_positives": metrics["true_positives"],
+            "true_negatives": metrics["true_negatives"],
+            "false_positives": metrics["false_positives"],
+            "false_negatives": metrics["false_negatives"],
+        })
+
+    confusion_table = pd.DataFrame(confusion_rows)
+
+
+
+    # Prepare feature importance results.
+    feature_importance_rows = []
+
+    for snapshot in snapshots:
+        for item in snapshot.get("feature_importance", []):
+            feature_importance_rows.append({
+                "snapshot": snapshot["snapshot_name"],
+                **item,
+            })
+
+    feature_importance_table = pd.DataFrame(
+        feature_importance_rows
+    )
+
     # Analyze prediction disagreements.
     disagreement_summary = {}
 
@@ -533,6 +681,12 @@ def export_structured_report(
         "snapshots": comparison_table.to_dict(
             orient="records"
         ),
+        "confusion_matrix_analysis": confusion_table.to_dict(
+            orient="records"
+        ),
+        "feature_importance": feature_importance_table.to_dict(
+            orient="records"
+        ),
         "prediction_disagreement": {
             "total_disagreements": disagreement_count,
             "breakdown": disagreement_summary,
@@ -548,8 +702,11 @@ def export_structured_report(
                 "predictions. Models were not retrained."
             ),
             "calibration_method": (
-                "Brier Score and Log Loss were used to evaluate "
-                "probability calibration."
+                "Top-label confidence was calculated from the predicted class "
+                "probability. Predictions were grouped into confidence bins, "
+                "and mean confidence was compared with observed accuracy "
+                "within each bin. Brier Score and Log Loss were also used "
+                "to evaluate probability calibration."
             ),
         },
     }
@@ -576,12 +733,23 @@ def export_structured_report(
         "",
         f"Generated at: {report['generated_at']}",
         "",
-        "## 1. Snapshot Comparison",
+         "## 1. Snapshot Comparison",
         "",
         comparison_table.to_markdown(index=False),
         "",
-        "## 2. Prediction Disagreement Analysis",
+        "## 2. Confusion Matrix Analysis",
         "",
+        confusion_table.to_markdown(index=False),
+        "",
+        "## 3. Feature Importance Analysis",
+        "",
+        (
+            feature_importance_table.to_markdown(index=False)
+            if not feature_importance_table.empty
+            else "Feature importance data was not available."
+        ),
+        "",
+        "## 4. Prediction Disagreement Analysis",
         f"Total disagreements: {disagreement_count}",
         "",
         "### Disagreement Breakdown",
@@ -595,9 +763,7 @@ def export_structured_report(
         markdown.append("No disagreement details provided.")
 
     markdown.extend([
-        "",
-        "## 3. Robustness Evaluation",
-        "",
+        "## 5. Robustness Evaluation",
     ])
 
     if robustness_report is not None:
@@ -608,24 +774,79 @@ def export_structured_report(
         markdown.append("Robustness results were not provided.")
 
     markdown.extend([
-        "",
-        "## 4. Calibration Analysis",
-        "",
+        "## 6. Calibration Analysis",
     ])
 
     if calibration_result is not None:
-        markdown.append(
+        markdown.extend([
+            "",
+            "### Calibration Summary",
+            "",
             calibration_result["summary"].to_markdown(
                 index=False
-            )
-        )
+            ),
+            "",
+            "### Confidence vs Actual Accuracy",
+            "",
+            calibration_result["calibration"].to_markdown(
+                index=False
+            ),
+        ])
     else:
         markdown.append("Calibration results were not provided.")
 
+
+    # Select the snapshot with the highest validation F1-score.
+    best_snapshot = max(
+        snapshots,
+        key=lambda item: item["metrics"]["f1"],
+    )
+
+    # Prepare dynamic model comparison rows.
+    selection_rows = []
+
+    for snapshot in snapshots:
+        metrics = snapshot["metrics"]
+
+        selection_rows.append(
+            f"| `{snapshot['snapshot_name']}` | "
+            f"{snapshot['threshold']:.2f} | "
+            f"{metrics['accuracy']:.2%} | "
+            f"{metrics['precision']:.2%} | "
+            f"{metrics['recall']:.2%} | "
+            f"{metrics['f1']:.2%} | "
+            f"{metrics['roc_auc']:.2%} | "
+            f"{metrics['false_positives']} | "
+            f"{metrics['false_negatives']} |"
+        )
+
     markdown.extend([
+        "## 7. Model Selection Rationale",
         "",
-        "## 5. Interpretation and Limitations",
+        (
+            f"**Highest F1-score: "
+            f"`{best_snapshot['snapshot_name']}`**"
+        ),
         "",
+        (
+            "The snapshot with the highest F1-score was selected "
+            "as the preferred model for this validation evaluation."
+        ),
+        "",
+        "### Model Metrics Comparison",
+        "",
+        "| Snapshot | Threshold | Accuracy | Precision | Recall | F1-score | ROC-AUC | FP | FN |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        *selection_rows,
+        "",
+        (
+            "Model selection is based on F1-score, which balances "
+            "precision and recall. The results reflect the current "
+            "validation dataset and should be confirmed using "
+            "additional unseen data."
+        ),
+        "",
+        "## 8. Interpretation and Limitations",
         "- Both snapshots were evaluated on the same validation dataset.",
         "- Different thresholds affect class predictions and threshold-dependent metrics.",
         "- Bootstrap evaluation measures validation-sample variability; it does not measure retraining variability.",
@@ -633,6 +854,7 @@ def export_structured_report(
         "- Results describe this validation dataset and do not guarantee performance on unseen data.",
         "",
     ])
+
 
     markdown_path = output_dir / "evaluation_report.md"
 

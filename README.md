@@ -7,6 +7,17 @@ A reproducible and configurable machine learning project for binary classificati
 The project provides an end-to-end classification workflow, including data inspection, configurable preprocessing, multiple model configurations, threshold optimization, validation-based model selection, error analysis, feature importance analysis, model persistence, and predictions on external datasets.
 
 The pipeline is designed to support repeatable experiments while preserving the outputs of individual runs.
+## Project Vision
+
+I see this project as more than a basic binary classification model. My goal is to build a reproducible and configurable machine learning system that demonstrates the complete process of developing, evaluating, comparing, and improving classification models.
+
+The project focuses on understanding not only how accurately a model predicts, but also how reliable its predictions are, how its performance changes across different validation samples, how confident it is in its decisions, and where different models disagree.
+
+I want this project to demonstrate practical machine learning engineering principles, including experiment tracking, model versioning, threshold selection, robustness analysis, probability calibration, batch inference, and structured reporting.
+
+My long-term vision is to extend this foundation into more advanced machine learning systems that are transparent, measurable, reproducible, and suitable for real-world data analysis.
+
+The current implementation is an experimental classification framework, not a production-ready medical diagnostic system.
 
 ## Dataset
 
@@ -153,7 +164,7 @@ The pipeline performs the following steps:
     Uses bootstrap resampling of fixed validation predictions to estimate metric variability and confidence intervals. This evaluates validation-sample variability without retraining the models.
 
 19. **Calibration Analysis**
-    Evaluates probability quality using Brier Score, Log Loss, and probability bins comparing predicted probabilities with observed positive rates.
+    Evaluates probability quality using Brier Score, Log Loss, and confidence bins that compare mean predicted confidence with observed prediction accuracy.
 
 20. **Batch Inference**
     Supports CSV-based prediction using a selected named snapshot. Predictions, class probabilities, confidence values, threshold, and snapshot name are exported to an output CSV file.
@@ -165,7 +176,7 @@ The pipeline performs the following steps:
     Collects generated evaluation outputs, snapshot metadata, and experiment artifacts into a ZIP archive.
 
 23. **Automated Tests**
-    Uses Python's built-in `unittest` framework to test snapshot saving and loading, batch prediction threshold behavior, and structured report generation.
+    Uses Python's built-in `unittest` framework to test snapshot saving and loading, batch prediction threshold behavior, structured report generation, and threshold optimization, including default threshold behavior and invalid configuration handling.
 
 
 ## Configuration
@@ -231,7 +242,13 @@ Run the project's automated tests with:
 python -m unittest discover -s tests -v
 ```
 
-The tests cover snapshot persistence, batch prediction threshold behavior, and structured report generation.
+The tests cover:
+- Snapshot saving and loading.
+- Batch prediction threshold behavior.
+- Structured evaluation report generation.
+- Threshold optimization using the F1-score.
+- Default threshold behavior when optimization is disabled.
+- Validation of invalid threshold configurations.
 
 
 ## Generated Outputs
@@ -296,25 +313,32 @@ For an unbiased final performance assessment, the selected model should be evalu
 - Each execution stores its outputs in separate timestamped directories.
 - Experiment history is preserved across executions.
 
+
 ## Project Structure
 
 ```text
-
 classification-project/
 │
 ├── data/
 │
 ├── artifacts/
-│   ├── structured_report/
-│   ├── evidence_bundle.zip
-│   ├── prediction_disagreements.csv
-│   ├── robustness_report.csv
-│   ├── calibration_bins.csv
-│   └── calibration_summary.csv
+│   ├── week3_evaluation/
+│   │   ├── prediction_disagreements.csv
+│   │   ├── calibration_bins.csv
+│   │   ├── calibration_summary.csv
+│   │   ├── robustness_report.csv
+│   │   ├── snapshot_comparison.csv
+│   │   └── structured_report/
+│   │       ├── evaluation_report.json
+│   │       └── evaluation_report.md
+│   │
+│   └── evidence_bundle.zip
 │
 ├── snapshots/
 │   ├── week3_baseline/
-│   └── week3_rf_depth10/
+│   ├── week3_rf_depth10/
+│   ├── week3_pipeline_best/
+│   └── week3_pipeline_rf200/
 │
 ├── models/
 ├── results/
@@ -333,7 +357,6 @@ classification-project/
 ├── requirements.txt
 ├── .gitignore
 └── README.md
-
 ```
 
 ## Technologies
@@ -349,4 +372,4 @@ classification-project/
 
 ## Keywords
 
-**Machine Learning · Binary Classification · Logistic Regression · Random Forest · Data Preprocessing · Hyperparameter Configuration · Threshold Optimization · Model Evaluation · Feature Importance · Error Analysis · Reproducible Experiments**
+**Machine Learning · Binary Classification · Logistic Regression · Random Forest · Data Preprocessing · Hyperparameter Configuration · Threshold Optimization · Model Evaluation · Feature Importance · Error Analysis · Model Snapshots · Snapshot Comparison · Bootstrap Robustness Evaluation · Probability Calibration · Batch Inference · Structured Evaluation Reports · Evidence Bundles · Reproducible Experiments**

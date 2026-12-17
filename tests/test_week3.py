@@ -1,6 +1,7 @@
 
 import tempfile
 import unittest
+from main import tune_threshold
 from pathlib import Path
 from unittest.mock import patch
 
@@ -109,7 +110,11 @@ class TestWeek3(unittest.TestCase):
                     "precision": 0.88,
                     "recall": 0.92,
                     "f1": 0.90,
-                    "roc_auc": 0.95
+                    "roc_auc": 0.95,
+                    "true_positives": 46,
+                    "true_negatives": 44,
+                    "false_positives": 6,
+                    "false_negatives": 4
                 }
             },
             "snapshot_b": {
@@ -120,7 +125,11 @@ class TestWeek3(unittest.TestCase):
                     "precision": 0.83,
                     "recall": 0.87,
                     "f1": 0.85,
-                    "roc_auc": 0.91
+                    "roc_auc": 0.91,
+                    "true_positives": 40,
+                    "true_negatives": 45,
+                    "false_positives": 8,
+                    "false_negatives": 7
                 }
             }
         }
@@ -138,6 +147,60 @@ class TestWeek3(unittest.TestCase):
                 result["report"]["snapshots"][0]["snapshot"],
                 "model_a"
             )
+
+    def test_tune_threshold_selects_best_f1(self):
+        y_true = np.array([0, 0, 1, 1])
+        probabilities = np.array([0.1, 0.4, 0.6, 0.9])
+
+        config = {
+            "enabled": True,
+            "start": 0.3,
+            "stop": 0.8,
+            "step": 0.1,
+            "metric": "f1"
+        }
+
+        threshold, predictions = tune_threshold(
+            y_true, probabilities, config
+        )
+
+        self.assertAlmostEqual(threshold, 0.5)
+        np.testing.assert_array_equal(
+            predictions,
+            np.array([0, 0, 1, 1])
+        )
+
+    def test_tune_threshold_disabled_uses_default(self):
+        y_true = np.array([0, 1, 0, 1])
+        probabilities = np.array([0.2, 0.7, 0.6, 0.9])
+
+        config = {"enabled": False}
+
+        threshold, predictions = tune_threshold(
+            y_true, probabilities, config
+        )
+
+        self.assertEqual(threshold, 0.5)
+        np.testing.assert_array_equal(
+            predictions,
+            np.array([0, 1, 1, 1])
+        )
+
+    def test_tune_threshold_rejects_invalid_range(self):
+        y_true = np.array([0, 1])
+        probabilities = np.array([0.2, 0.8])
+
+        config = {
+            "enabled": True,
+            "start": -0.1,
+            "stop": 0.8,
+            "step": 0.1,
+            "metric": "f1"
+        }
+
+        with self.assertRaises(ValueError):
+            tune_threshold(y_true, probabilities, config)
+
 
 
 if __name__ == "__main__":
